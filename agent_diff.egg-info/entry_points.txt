@@ -1,0 +1,2 @@
+[console_scripts]
+agent-diff = agent_diff.cli.main:main

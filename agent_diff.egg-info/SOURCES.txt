@@ -1,0 +1,10 @@
+README.md
+setup.py
+agent_diff/__init__.py
+agent_diff.egg-info/PKG-INFO
+agent_diff.egg-info/SOURCES.txt
+agent_diff.egg-info/dependency_links.txt
+agent_diff.egg-info/entry_points.txt
+agent_diff.egg-info/top_level.txt
+agent_diff/cli/__init__.py
+agent_diff/cli/main.py
