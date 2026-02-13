@@ -12,24 +12,18 @@ INDEX_FILE = os.path.join(AGENT_DIFF_DIR, "index.json")
 
 # ------------------ Initialization ------------------ #
 def init_agent_diff():
-    if os.path.exists(AGENT_DIFF_DIR):
-        print("agent-diff already initialized")
-        return
-
     os.makedirs(SESSIONS_DIR, exist_ok=True)
 
-    index_data = {
-        "project": os.path.basename(os.getcwd()),
-        "created_at": datetime.utcnow().isoformat(),
-        "sessions": []
-    }
+    if not os.path.exists(INDEX_FILE):
+        index_data = {
+            "project": os.path.basename(os.getcwd()),
+            "created_at": datetime.utcnow().isoformat(),
+            "sessions": []
+        }
+        with open(INDEX_FILE, "w", encoding="utf-8") as f:
+            json.dump(index_data, f, indent=2)
 
-    with open(INDEX_FILE, "w", encoding="utf-8") as f:
-        json.dump(index_data, f, indent=2)
-
-    print("✔ Initialized agent-diff")
-    print("✔ Created .agent-diff/")
-    print("✔ Ready to track AI-driven changes")
+    print("✔ agent-diff initialized")
 
 
 # ------------------ Helpers ------------------ #
@@ -52,27 +46,28 @@ def snapshot_project():
     return snapshot
 
 
-def get_latest_session_file():
+def get_latest_session_dir():
     if not os.path.exists(SESSIONS_DIR):
         return None
-    sessions = sorted(os.listdir(SESSIONS_DIR))
+
+    sessions = sorted(
+        d for d in os.listdir(SESSIONS_DIR)
+        if os.path.isdir(os.path.join(SESSIONS_DIR, d))
+    )
     if not sessions:
         return None
+
     return os.path.join(SESSIONS_DIR, sessions[-1])
 
 
 def get_git_diff():
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--cached"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
-        )
-        return result.stdout
-    except Exception as e:
-        print("Failed to get git diff:", e)
-        return ""
+    result = subprocess.run(
+        ["git", "diff", "--cached"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True
+    )
+    return result.stdout
 
 
 # ------------------ Record Session ------------------ #
@@ -92,34 +87,32 @@ def record_session(prompt: str):
         "status": "recording"
     }
 
-    snapshot = snapshot_project()
-
     with open(os.path.join(session_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
 
     with open(os.path.join(session_dir, "snapshot.json"), "w", encoding="utf-8") as f:
-        json.dump(snapshot, f, indent=2)
+        json.dump(snapshot_project(), f, indent=2)
 
     print(f"Session started: {session_id}")
-    print("Make AI/code changes, then run `agent-diff finalize`")
+    print("Make AI/code changes, then stage files and run `agent-diff finalize`")
 
 
 # ------------------ Finalize Session ------------------ #
 def finalize_session():
-    session_file = get_latest_session_file()
-    if not session_file:
+    session_dir = get_latest_session_dir()
+    if not session_dir:
         print("No active session.")
         return
 
     diff_output = get_git_diff()
     if not diff_output.strip():
-        print("No staged changes detected. Stage files before finalizing.")
+        print("No staged changes detected. Run `git add` first.")
         return
 
-    # Parse diff into structured changes
     file_changes = {}
     current_file = None
     line_number = 0
+
     for line in diff_output.splitlines():
         if line.startswith("+++ b/"):
             current_file = line[6:]
@@ -142,19 +135,27 @@ def finalize_session():
                     "content": line[1:]
                 })
 
-    # Save changes to session file
-    with open(session_file, "r", encoding="utf-8") as f:
-        session_data = json.load(f)
+    # Update meta.json
+    meta_path = os.path.join(session_dir, "meta.json")
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
 
-    session_data["status"] = "finalized"
-    session_data["diff"] = diff_output
-    session_data["changes"] = file_changes
+    meta["status"] = "finalized"
 
-    with open(session_file, "w", encoding="utf-8") as f:
-        json.dump(session_data, f, indent=2)
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
 
-    print("Session finalized")
-    print(f"{len(file_changes)} files changed")
+    # Write result.json
+    result = {
+        "diff": diff_output,
+        "changes": file_changes
+    }
+
+    with open(os.path.join(session_dir, "result.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2)
+
+    print("✔ Session finalized")
+    print(f"✔ {len(file_changes)} files changed")
 
 
 # ------------------ Report Sessions ------------------ #
@@ -165,44 +166,44 @@ def report_sessions():
 
     print("\nAgent-Diff Sessions\n")
 
-    for file in sorted(os.listdir(SESSIONS_DIR)):
-        session_path = os.path.join(SESSIONS_DIR, file)
-        with open(session_path, "r", encoding="utf-8") as f:
-            session = json.load(f)
+    for session in sorted(os.listdir(SESSIONS_DIR)):
+        session_dir = os.path.join(SESSIONS_DIR, session)
+        if not os.path.isdir(session_dir):
+            continue
 
-        print(f"Session ID : {session['id']}")
-        print(f"Timestamp  : {session['timestamp']}")
-        print(f"Prompt     : {session['prompt']}")
-        print(f"Status     : {session.get('status','')}")
-        print("Changes:")
+        meta_path = os.path.join(session_dir, "meta.json")
+        result_path = os.path.join(session_dir, "result.json")
 
-        changes = session.get("changes", {})
-        if not changes:
-            print("  No changes recorded")
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+
+        print(f"Session ID : {meta['id']}")
+        print(f"Timestamp  : {meta['timestamp']}")
+        print(f"Prompt     : {meta['prompt']}")
+        print(f"Status     : {meta['status']}")
+
+        if not os.path.exists(result_path):
+            print("  No finalized changes")
             print("-" * 50)
             continue
 
-        for filename, edits in changes.items():
+        with open(result_path, "r", encoding="utf-8") as f:
+            result = json.load(f)
+
+        for filename, edits in result["changes"].items():
             print(f"\n  {filename}")
             for edit in edits:
-                line_info = f"Line {edit['line']}" if edit.get('line') else "Line ?"
-                print(f"    {line_info} | {edit['type']:7} | {edit['content']}")
+                print(
+                    f"    Line {edit['line']} | {edit['type']:7} | {edit['content']}"
+                )
+
         print("-" * 50)
 
 
-# ------------------ Help ------------------ #
-def print_help():
-    print("agent-diff commands:")
-    print("  init                 Initialize agent-diff in this repo")
-    print("  record \"<prompt>\"     Start a tracked AI session")
-    print("  finalize             Finalize session and capture diff")
-    print("  report               Show session history and changes")
-
-
-# ------------------ CLI Entry ------------------ #
+# ------------------ CLI ------------------ #
 def main():
     if len(sys.argv) < 2:
-        print_help()
+        print("agent-diff commands: init | record | finalize | report")
         return
 
     cmd = sys.argv[1]
@@ -210,17 +211,13 @@ def main():
     if cmd == "init":
         init_agent_diff()
     elif cmd == "record":
-        if len(sys.argv) < 3:
-            print('Usage: agent-diff record "<prompt>"')
-            return
         record_session(" ".join(sys.argv[2:]))
     elif cmd == "finalize":
         finalize_session()
     elif cmd == "report":
         report_sessions()
     else:
-        print(f"Unknown command: {cmd}")
-        print_help()
+        print("Unknown command")
 
 
 if __name__ == "__main__":
